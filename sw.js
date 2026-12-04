@@ -1,143 +1,90 @@
-// sw.js - Service Worker para Sinay nails 
+// Puente: este salón ya vive en la app nueva (https://tusalon.github.io/rservasroma/).
+// Este service worker solo hace tres cosas: borra la caché vieja, deja de interceptar peticiones (todo va directo
+// a la red) y mantiene las notificaciones push que ya estaban suscritas. Generado por migracion-repos/puente.js.
+const DESTINO = "https://tusalon.github.io/rservasroma/";
+const SLUG = "sinaynails";
+const REPO = "sinaynails";
+const QS = new URLSearchParams({ s: SLUG }).toString(); // la misma codificación que usa mapearUrl
+const AVISO_URL = "https://zorhclhvykikaachfrmp.supabase.co/rest/v1/rpc/puente_visita";
+const AVISO_CLAVE = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpvcmhjbGh2eWtpa2FhY2hmcm1wIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzIxNDQzMzUsImV4cCI6MjA4NzcyMDMzNX0.reauF3UfNTFJFZ3Mnzf8ctYH1d5p7C3msi7AvYJUaos";
+const CLIENTA = DESTINO + '?' + QS;
+const ADMIN = DESTINO + 'admin.html?' + QS;
 
-const CACHE_NAME = 'sinaynails-v1';
-const urlsToCache = [
-  '/sinaynails/',
-  '/sinaynails/index.html',
-  '/sinaynails/admin.html',
-  '/sinaynails/admin-login.html',
-  '/sinaynails/setup-wizard.html',
-  '/sinaynails/editar-negocio.html',
-  '/sinaynails/manifest.json',
-  '/sinaynails/icons/icon-72x72.png',
-  '/sinaynails/icons/icon-96x96.png',
-  '/sinaynails/icons/icon-128x128.png',
-  '/sinaynails/icons/icon-144x144.png',
-  '/sinaynails/icons/icon-152x152.png',
-  '/sinaynails/icons/icon-192x192.png',
-  '/sinaynails/icons/icon-384x384.png',
-  '/sinaynails/icons/icon-512x512.png'
-];
+// Cuenta (sin datos de la persona) que este enlace viejo sigue en uso: 'sw' al llevar una ventana abierta a la app
+// nueva y 'push' cuando llega una notificación por la suscripción vieja. Nunca debe estorbar: si falla, se ignora.
+function avisar(tipo) {
+    try {
+        return fetch(AVISO_URL, { method: 'POST', keepalive: true, headers: { apikey: AVISO_CLAVE, 'Content-Type': 'application/json' }, body: JSON.stringify({ p_slug: SLUG, p_tipo: tipo }) }).catch(function () {});
+    } catch (e) { return Promise.resolve(); }
+}
 
-// ============================================
-// INSTALACIÓN
-// ============================================
-self.addEventListener('install', event => {
-  console.log('📦 Service Worker instalando...');
-  self.skipWaiting();
-  
-  event.waitUntil(
-    caches.open(CACHE_NAME)
-      .then(cache => {
-        console.log('✅ Cache creado, guardando archivos...');
-        return cache.addAll(urlsToCache);
-      })
-      .catch(error => {
-        console.error('❌ Error al cachear archivos:', error);
-      })
-  );
+// Una dirección de la app vieja ("/repo/admin.html", "https://tusalon.github.io/repo/?x=1") -> la de la app nueva.
+function mapearUrl(url) {
+    if (!url) return ADMIN;
+    var u = String(url);
+    if (u.indexOf(DESTINO) === 0) return u;
+    var rel = null;
+    var marca = '/' + REPO + '/';
+    var i = u.indexOf(marca);
+    if (i === 0 || (i > 0 && /^https?:\/\/tusalon\.github\.io/.test(u))) rel = u.slice(i + marca.length);
+    else if (u === '/' + REPO) rel = '';
+    if (rel === null) return u;
+    var partes = rel.split('#');
+    var hash = partes[1] ? '#' + partes[1] : '';
+    var cb = partes[0].split('?');
+    var pagina = cb[0];
+    var params = new URLSearchParams(cb[1] || '');
+    params.set('s', SLUG);
+    return DESTINO + pagina + '?' + params.toString() + hash;
+}
+
+self.addEventListener('install', function () { self.skipWaiting(); });
+
+self.addEventListener('activate', function (event) {
+    event.waitUntil(
+        caches.keys()
+            .then(function (claves) { return Promise.all(claves.map(function (c) { return caches.delete(c); })); })
+            .then(function () { return self.clients.claim(); })
+            .then(function () { return self.clients.matchAll({ type: 'window' }); })
+            .then(function (ventanas) {
+                // Las ventanas que ya estaban abiertas con la app vieja pasan a la nueva.
+                ventanas.forEach(function (v) {
+                    try { v.navigate(/admin/i.test(v.url) ? ADMIN : CLIENTA); avisar('sw'); } catch (e) { /* ventana cerrada */ }
+                });
+            })
+    );
 });
 
-// ============================================
-// ACTIVACIÓN
-// ============================================
-self.addEventListener('activate', event => {
-  console.log('🔄 Service Worker activado, limpiando caches antiguos...');
-  
-  event.waitUntil(
-    caches.keys().then(cacheNames => {
-      return Promise.all(
-        cacheNames.map(cacheName => {
-          if (cacheName !== CACHE_NAME) {
-            console.log('🗑️ Eliminando cache antiguo:', cacheName);
-            return caches.delete(cacheName);
-          }
+// Sin 'fetch' a proposito: no se intercepta nada.
+
+self.addEventListener('push', function (event) {
+    var carga = {};
+    try {
+        carga = event.data ? event.data.json() : {};
+    } catch (e) {
+        carga = { title: 'RservasRoma', body: event.data ? event.data.text() : 'Tienes una nueva notificación' };
+    }
+    event.waitUntil(Promise.all([
+        self.registration.showNotification(carga.title || 'RservasRoma', {
+            body: carga.body || 'Tienes una nueva notificación',
+            icon: DESTINO + 'icons/icon-192x192.png',
+            badge: DESTINO + 'icons/badge-96.png',
+            tag: carga.tag || 'rservasroma',
+            data: Object.assign({ url: mapearUrl(carga.url) }, carga.data || {})
+        }),
+        avisar('push')
+    ]));
+});
+
+self.addEventListener('notificationclick', function (event) {
+    event.notification.close();
+    var destino = mapearUrl(event.notification && event.notification.data && event.notification.data.url);
+    event.waitUntil(
+        clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (ventanas) {
+            for (var i = 0; i < ventanas.length; i++) {
+                if (ventanas[i].url === destino && 'focus' in ventanas[i]) return ventanas[i].focus();
+            }
+            return clients.openWindow ? clients.openWindow(destino) : null;
         })
-      );
-    }).then(() => {
-      console.log('✅ Service Worker activado y listo');
-      return self.clients.claim();
-    })
-  );
+    );
 });
-
-// ============================================
-// ESTRATEGIA DE CACHÉ
-// ============================================
-self.addEventListener('fetch', event => {
-  // Ignorar peticiones que no sean HTTP
-  if (!event.request.url.startsWith('http')) return;
-  
-  // ⚡ NO INTERCEPTAR WHATSAPP (ESENCIAL PARA iOS)
-  if (event.request.url.includes('wa.me') || 
-      event.request.url.includes('api.whatsapp.com') ||
-      event.request.url.includes('whatsapp.com')) {
-    console.log('📱 Dejando pasar WhatsApp sin cache');
-    return;
-  }
-  
-  // Ignorar otras APIs externas
-  if (event.request.url.includes('supabase.co')) return;
-  if (event.request.url.includes('ntfy.sh')) return;
-  if (event.request.url.includes('unsplash.com')) return;
-  if (event.request.url.includes('cdn.') || 
-      event.request.url.includes('unpkg.com') || 
-      event.request.url.includes('trickle.so')) {
-    return;
-  }
-
-  // Estrategia: Network First, fallback a cache
-  event.respondWith(
-    fetch(event.request)
-      .then(networkResponse => {
-        // Si la respuesta es válida, guardar en cache
-        if (networkResponse && networkResponse.status === 200 && event.request.method === 'GET') {
-          const responseToCache = networkResponse.clone();
-          caches.open(CACHE_NAME).then(cache => {
-            cache.put(event.request, responseToCache);
-          });
-        }
-        return networkResponse;
-      })
-      .catch(() => {
-        // Si falla la red, buscar en cache
-        return caches.match(event.request).then(cachedResponse => {
-          if (cachedResponse) {
-            console.log('📦 Sirviendo desde cache:', event.request.url);
-            return cachedResponse;
-          }
-          // Si no hay cache y es imagen, devolver icon por defecto
-          if (event.request.url.match(/\.(jpg|jpeg|png|gif|svg|webp)$/)) {
-            return caches.match('/sinaynails/icons/icon-192x192.png');
-          }
-          return new Response('Error de red', { status: 408 });
-        });
-      })
-  );
-});
-
-// ============================================
-// MANEJO DE MENSAJES
-// ============================================
-self.addEventListener('message', event => {
-  console.log('📨 Mensaje recibido:', event.data);
-  
-  if (event.data && event.data.type === 'SKIP_WAITING') {
-    console.log('⏩ Saltando waiting...');
-    self.skipWaiting();
-  }
-  
-  if (event.data && event.data.type === 'CLEAR_CACHE') {
-    console.log('🧹 Limpiando todo el cache...');
-    caches.keys().then(cacheNames => {
-      cacheNames.forEach(cacheName => {
-        caches.delete(cacheName);
-        console.log('🗑️ Cache eliminado:', cacheName);
-      });
-    });
-  }
-});
-
-console.log('✅ Service Worker configurado para Sinay nails ');
-console.log('📦 Cache:', CACHE_NAME);
-console.log('📄 Archivos a cachear:', urlsToCache.length);
